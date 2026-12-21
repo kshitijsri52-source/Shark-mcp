@@ -1,0 +1,343 @@
+"""
+Shark Exchange market-data connector (remote MCP server).
+
+Read-only. Uses only Shark Exchange's public market endpoints, so it needs
+no API key and can never touch your account or place an order.
+
+Run locally:   python server.py            -> http://localhost:8000/mcp
+Environment:
+  PORT               port to listen on (default 8000; most hosts set this)
+  CONNECTOR_SECRET   optional; if set, the URL becomes /mcp/<secret>
+  PUBLIC_HOST        optional; your public hostname, e.g. shark-mcp.onrender.com
+  SHARK_BASE_URL     optional; default https://api.sharkexchange.in
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any, Literal
+
+import requests
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import ToolAnnotations
+
+BASE_URL = os.environ.get("SHARK_BASE_URL", "https://api.sharkexchange.in").rstrip("/")
+IST = timezone(timedelta(hours=5, minutes=30))
+READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True)
+
+Interval = Literal[
+    "1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h",
+    "6h", "8h", "12h", "1d", "3d", "1w", "1M",
+]
+
+mcp = MCPServer(
+    name="Shark Exchange",
+    instructions=(
+        "Read-only public market data from Shark Exchange (Indian crypto futures). "
+        "Pairs look like BTCUSDT or BTCINR. Times are shown in IST. "
+        "Use get_contracts to find valid pairs, leverage limits, fees and precisions. "
+        "This connector cannot see accounts or place orders."
+    ),
+)
+
+# --------------------------------------------------------------------------- #
+# HTTP helpers
+# --------------------------------------------------------------------------- #
+
+_session = requests.Session()
+_session.headers.update({"Accept": "application/json", "User-Agent": "shark-mcp/1.0"})
+_cache: dict[str, tuple[float, Any]] = {}
+
+
+class SharkError(ToolError):
+    """Shown to Claude as a readable tool error."""
+
+
+ERRORS = {
+    2402: "unknown pair — check the symbol with get_contracts",
+    2404: "Shark couldn't fetch trades right now",
+    2405: "Shark couldn't fetch the ticker right now",
+    2300: "Shark couldn't fetch exchange info right now",
+}
+
+
+def _call(method: str, path: str, *, params=None, body=None, ttl: float = 0) -> Any:
+    """Call a public Shark endpoint, with a short cache to respect the 60 req/min limit."""
+    key = f"{method} {path} {params} {body}"
+    hit = _cache.get(key)
+    if ttl and hit and time.monotonic() - hit[0] < ttl:
+        return hit[1]
+    try:
+        r = _session.request(method, BASE_URL + path, params=params, json=body, timeout=15)
+    except requests.RequestException as e:
+        raise SharkError(f"Couldn't reach Shark Exchange: {e}") from e
+    if r.status_code == 429:
+        raise SharkError("Shark Exchange rate limit hit (60 requests/minute). Try again shortly.")
+    try:
+        data = r.json()
+    except ValueError:
+        raise SharkError(f"Shark Exchange returned HTTP {r.status_code} with no JSON.")
+    if isinstance(data, dict):
+        code = data.get("code") or data.get("errorCode")
+        if r.status_code >= 400 or (isinstance(code, int) and code in ERRORS):
+            msg = ERRORS.get(code) or data.get("message") or data.get("msg") or str(data)[:200]
+            raise SharkError(f"Shark Exchange error {code or r.status_code}: {msg}")
+    elif r.status_code >= 400:
+        raise SharkError(f"Shark Exchange returned HTTP {r.status_code}.")
+    if ttl:
+        _cache[key] = (time.monotonic(), data)
+    return data
+
+
+def _unwrap(data: Any) -> Any:
+    return data.get("data", data) if isinstance(data, dict) else data
+
+
+def _pair_path(pair: str) -> str:
+    p = pair.replace("/", "").replace("-", "").replace("_", "").strip().lower()
+    if not p.isalnum():
+        raise SharkError(f"'{pair}' doesn't look like a pair. Use something like BTCUSDT.")
+    return p
+
+
+def _num(x: Any) -> float | None:
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def _ist(ms: Any) -> str | None:
+    v = _num(ms)
+    if v is None:
+        return None
+    return datetime.fromtimestamp(v / 1000, IST).strftime("%Y-%m-%d %H:%M:%S IST")
+
+
+# --------------------------------------------------------------------------- #
+# Tools
+# --------------------------------------------------------------------------- #
+
+@mcp.tool(annotations=READ_ONLY)
+def get_ticker(pair: str) -> dict:
+    """24-hour ticker for a Shark Exchange futures pair (e.g. BTCUSDT): last price,
+    24h change, high, low, volume and number of trades."""
+    t = _unwrap(_call("GET", f"/v1/market/ticker24Hr/{_pair_path(pair)}", ttl=3))
+    return {
+        "pair": t.get("s", pair.upper()),
+        "last_price": _num(t.get("c")),
+        "last_qty": _num(t.get("Q")),
+        "open_24h": _num(t.get("o")),
+        "high_24h": _num(t.get("h")),
+        "low_24h": _num(t.get("l")),
+        "change_24h": _num(t.get("p")),
+        "change_24h_pct": _num(t.get("P")),
+        "weighted_avg_price": _num(t.get("w")),
+        "volume_base": _num(t.get("v")),
+        "volume_quote": _num(t.get("q")),
+        "trades": t.get("n"),
+        "window": f"{_ist(t.get('O'))} → {_ist(t.get('C'))}",
+        "as_of": _ist(t.get("E")),
+    }
+
+
+@mcp.tool(annotations=READ_ONLY)
+def get_order_book(pair: str, levels: int = 20) -> dict:
+    """Order book for a pair: best bids and asks, spread, and total size on each side
+    within the levels returned. levels = how many price levels per side (1-100)."""
+    levels = max(1, min(int(levels), 100))
+    d = _unwrap(_call("GET", f"/v1/market/depth/{_pair_path(pair)}", ttl=2))
+    bids = [[_num(p), _num(q)] for p, q in (d.get("b") or [])][:levels]
+    asks = [[_num(p), _num(q)] for p, q in (d.get("a") or [])][:levels]
+    bids.sort(key=lambda x: -(x[0] or 0))
+    asks.sort(key=lambda x: (x[0] or 0))
+    best_bid = bids[0][0] if bids else None
+    best_ask = asks[0][0] if asks else None
+    spread = (best_ask - best_bid) if best_bid and best_ask else None
+    mid = (best_ask + best_bid) / 2 if spread is not None else None
+    return {
+        "pair": d.get("s", pair.upper()),
+        "best_bid": best_bid,
+        "best_ask": best_ask,
+        "spread": spread,
+        "spread_pct": round(spread / mid * 100, 5) if mid else None,
+        "bid_size_total": sum(q or 0 for _, q in bids),
+        "ask_size_total": sum(q or 0 for _, q in asks),
+        "bids": bids,
+        "asks": asks,
+        "as_of": _ist(d.get("E") or d.get("T")),
+        "note": "Each level is [price, quantity].",
+    }
+
+
+@mcp.tool(annotations=READ_ONLY)
+def get_recent_trades(pair: str, limit: int = 50) -> dict:
+    """Most recent trades on a pair, newest first, with who was the aggressor
+    (taker buy or taker sell) and a buy/sell volume summary. limit 1-500."""
+    limit = max(1, min(int(limit), 500))
+    rows = _unwrap(_call("GET", f"/v1/market/aggTrade/{_pair_path(pair)}", ttl=2)) or []
+    trades = []
+    for t in rows:
+        trades.append({
+            "time": _ist(t.get("T")),
+            "price": _num(t.get("p")),
+            "qty": _num(t.get("q")),
+            # m = buyer is the maker, so the aggressor sold.
+            "side": "taker_sell" if t.get("m") else "taker_buy",
+            "_t": _num(t.get("T")) or 0,
+        })
+    trades.sort(key=lambda x: -x["_t"])
+    trades = trades[:limit]
+    for t in trades:
+        t.pop("_t")
+    buy = sum(t["qty"] or 0 for t in trades if t["side"] == "taker_buy")
+    sell = sum(t["qty"] or 0 for t in trades if t["side"] == "taker_sell")
+    return {
+        "pair": pair.upper(),
+        "count": len(trades),
+        "taker_buy_qty": buy,
+        "taker_sell_qty": sell,
+        "trades": trades,
+    }
+
+
+@mcp.tool(annotations=READ_ONLY)
+def get_candles(
+    pair: str,
+    interval: Interval = "5m",
+    limit: int = 200,
+    start_time: str | None = None,
+    end_time: str | None = None,
+    price_type: Literal["LAST_PRICE", "MARK_PRICE"] = "LAST_PRICE",
+) -> dict:
+    """OHLCV candles for a pair. interval: 1m 3m 5m 15m 30m 1h 2h 4h 6h 8h 12h 1d 3d 1w 1M.
+    limit 1-1000. start_time / end_time are optional, as ISO dates or datetimes
+    (IST if no zone is given, e.g. '2026-12-20 09:15'). price_type MARK_PRICE gives
+    mark-price candles (what liquidations use)."""
+    body: dict[str, Any] = {
+        "pair": _pair_path(pair).upper(),
+        "interval": interval,
+        "limit": max(1, min(int(limit), 1000)),
+    }
+    for name, val in (("startTime", start_time), ("endTime", end_time)):
+        if val:
+            try:
+                dt = datetime.fromisoformat(val.strip().replace("Z", "+00:00"))
+            except ValueError:
+                raise SharkError(f"Couldn't read {name} '{val}'. Use e.g. 2026-12-20 09:15.")
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=IST)
+            body[name] = int(dt.timestamp() * 1000)
+    rows = _unwrap(_call(
+        "POST", "/v1/market/klines", params={"priceType": price_type}, body=body, ttl=5,
+    )) or []
+    candles = [{
+        "open_time": _ist(c.get("startTime")),
+        "open": _num(c.get("open")),
+        "high": _num(c.get("high")),
+        "low": _num(c.get("low")),
+        "close": _num(c.get("close")),
+        "volume": _num(c.get("volume")),
+        "_t": _num(c.get("startTime")) or 0,
+    } for c in rows]
+    candles.sort(key=lambda c: c["_t"])
+    for c in candles:
+        c.pop("_t")
+    return {
+        "pair": body["pair"],
+        "interval": interval,
+        "price_type": price_type,
+        "count": len(candles),
+        "note": "Oldest first. The last candle may still be forming.",
+        "candles": candles,
+    }
+
+
+@mcp.tool(annotations=READ_ONLY)
+def get_mark_price(pair: str) -> dict:
+    """Current mark price for a pair (the price Shark uses for liquidations and
+    unrealised P&L), next to the last traded price."""
+    p = _pair_path(pair).upper()
+    mark = _unwrap(_call("POST", "/v1/market/klines", params={"priceType": "MARK_PRICE"},
+                         body={"pair": p, "interval": "1m", "limit": 2}, ttl=3)) or []
+    last = _unwrap(_call("POST", "/v1/market/klines", params={"priceType": "LAST_PRICE"},
+                         body={"pair": p, "interval": "1m", "limit": 2}, ttl=3)) or []
+    def newest(rows):
+        return max(rows, key=lambda c: _num(c.get("startTime")) or 0) if rows else {}
+    m, l = newest(mark), newest(last)
+    mp, lp = _num(m.get("close")), _num(l.get("close"))
+    return {
+        "pair": p,
+        "mark_price": mp,
+        "last_price": lp,
+        "basis": (lp - mp) if mp is not None and lp is not None else None,
+        "as_of": _ist(m.get("endTime") or m.get("startTime")),
+        "note": "Taken from the latest 1-minute mark-price and last-price candles.",
+    }
+
+
+@mcp.tool(annotations=READ_ONLY)
+def get_contracts(market: str | None = None, search: str | None = None) -> dict:
+    """List Shark Exchange futures contracts with max leverage, maker/taker fees,
+    price and quantity precision, min/max order filters and funding interval.
+    market: optional quote market such as USDT or INR. search: optional text to
+    filter by, e.g. 'BTC'."""
+    params = {"market": market} if market else None
+    info = _unwrap(_call("GET", "/v1/exchange/exchangeInfo", params=params, ttl=300)) or {}
+    contracts = info.get("contracts", []) if isinstance(info, dict) else info
+    out = []
+    for c in contracts or []:
+        name = c.get("name") or c.get("contractName") or ""
+        if search and search.lower() not in f"{name} {c.get('baseAsset','')}".lower():
+            continue
+        out.append({
+            "pair": name,
+            "contract_name": c.get("contractName"),
+            "base": c.get("baseAsset"),
+            "quote": c.get("quoteAsset"),
+            "type": c.get("contractType"),
+            "max_leverage": c.get("maxLeverage"),
+            "maker_fee": c.get("makerFee"),
+            "taker_fee": c.get("takerFee"),
+            "price_precision": c.get("pricePrecision"),
+            "quantity_precision": c.get("quantityPrecision"),
+            "funding_interval_hours": c.get("fundingFeeInterval"),
+            "margin_assets": c.get("marginAssetsSupported"),
+            "filters": c.get("filters"),
+        })
+    return {"market": market or "all", "count": len(out), "contracts": out}
+
+
+# --------------------------------------------------------------------------- #
+# Entry point
+# --------------------------------------------------------------------------- #
+
+def _security() -> TransportSecuritySettings:
+    host = os.environ.get("PUBLIC_HOST")
+    if host:
+        return TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=[host, f"{host}:*", "localhost:*", "127.0.0.1:*"],
+            allowed_origins=["https://claude.ai", f"https://{host}"],
+        )
+    # Public, read-only data: Host checks only matter for servers on a private network.
+    return TransportSecuritySettings(enable_dns_rebinding_protection=False)
+
+
+if __name__ == "__main__":
+    secret = os.environ.get("CONNECTOR_SECRET", "").strip("/")
+    path = f"/mcp/{secret}" if secret else "/mcp"
+    port = int(os.environ.get("PORT", "8000"))
+    print(f"Shark Exchange connector listening on 0.0.0.0:{port}{path}")
+    mcp.run(
+        "streamable-http",
+        host="0.0.0.0",
+        port=port,
+        streamable_http_path=path,
+        stateless_http=True,
+        transport_security=_security(),
+    )
