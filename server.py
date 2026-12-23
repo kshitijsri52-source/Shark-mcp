@@ -326,31 +326,31 @@ def _num_any(d: dict, *keys: str) -> float | None:
 
 
 @mcp.tool(annotations=READ_ONLY)
-def get_funding_and_open_interest(pair: str, seconds: int = 6) -> dict:
-    """Funding rate, next funding time and open interest for a futures pair (e.g. BTCUSDT),
-    read from Shark Exchange's public live stream (the markPrice and marketInfo topics).
-    Listens for up to `seconds` (2-15) and also returns the raw messages, so new fields
-    can be read even if their names differ."""
+def get_funding_and_open_interest(pair: str, seconds: int = 8) -> dict:
+    """Funding rate (current and upcoming), next funding time and, if Shark publishes it,
+    open interest for a futures pair (e.g. BTCUSDT), read from Shark Exchange's public
+    live stream. Listens to the markPrice, marketInfo and ticker topics plus the
+    all-market streams for up to `seconds` (3-15), records the first message of every
+    event, and searches all of them for an open-interest field. The raw messages are
+    returned too."""
     import socketio  # python-socketio client; only loaded for this tool
 
     p = _pair_path(pair)
-    seconds = max(2, min(int(seconds or 6), 15))
+    seconds = max(3, min(int(seconds or 8), 15))
     got: dict[str, Any] = {}
     sio = socketio.Client(reconnection=False, logger=False, engineio_logger=False)
 
-    @sio.on("markPriceUpdate")
-    def _mark(data):  # noqa: ANN001
-        got.setdefault("markPriceUpdate", data)
-
-    @sio.on("marketInfo")
-    def _info(data):  # noqa: ANN001
-        got.setdefault("marketInfo", data)
+    @sio.on("*")
+    def _any(event, *args):  # noqa: ANN001
+        if event not in got:
+            got[event] = args[0] if len(args) == 1 else list(args)
 
     try:
         sio.connect(SOCKET_URL, transports=["websocket"], wait_timeout=10)
-        sio.emit("subscribe", {"params": [f"{p}@markPrice", f"{p}@marketInfo"]})
+        sio.emit("subscribe", {"params": [f"{p}@markPrice", f"{p}@marketInfo", f"{p}@ticker", "tickerArr", "markPriceArr", "allContractDetails"]})
         end = time.time() + seconds
-        while time.time() < end and len(got) < 2:
+        want = {"markPriceUpdate", "marketInfo", "24hrTicker", "tickerArr", "allContractDetails"}
+        while time.time() < end and not want.issubset(got.keys()):
             sio.sleep(0.25)
     except Exception as e:  # noqa: BLE001
         raise SharkError(f"Couldn't read Shark's live stream: {e}") from e
@@ -360,26 +360,55 @@ def get_funding_and_open_interest(pair: str, seconds: int = 6) -> dict:
         except Exception:  # noqa: BLE001
             pass
 
-    mark = got.get("markPriceUpdate") or {}
-    info = got.get("marketInfo") or {}
-    if isinstance(mark, list):
-        mark = next((m for m in mark if str(m.get("s", "")).lower() == p), mark[0] if mark else {})
-    if isinstance(info, list):
-        info = next((m for m in info if str(m.get("s", "")).lower() == p), info[0] if info else {})
-    rate = _num_any(mark, "r", "fundingRate", "funding_rate") or _num_any(info, "r", "fundingRate", "funding_rate")
+    def mine(v: Any) -> Any:
+        """Pick this pair's item out of an all-market list."""
+        if isinstance(v, list):
+            for m in v:
+                if isinstance(m, dict) and str(m.get("s", m.get("symbol", m.get("contractName", "")))).lower() == p:
+                    return m
+            return None
+        if isinstance(v, dict) and isinstance(v.get("data"), list):
+            return mine(v["data"])
+        return v
+
+    picked = {k: mine(v) for k, v in got.items()}
+    mark = picked.get("markPriceUpdate") or {}
+    info = picked.get("marketInfo") or {}
+
+    oi, oi_from = None, None
+    def hunt(obj: Any, where: str) -> None:
+        nonlocal oi, oi_from
+        if oi is not None:
+            return
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                kl = str(k).lower().replace("_", "")
+                if kl in ("openinterest", "oi", "openinterestqty", "sumopeninterest", "openinterestvalue"):
+                    n = _num(v)
+                    if n is not None:
+                        oi, oi_from = n, f"{where}.{k}"
+                        return
+                hunt(v, f"{where}.{k}")
+    for ev, v in picked.items():
+        hunt(v, ev)
+
+    rate = _num_any(mark, "r", "fundingRate") or _num_any(info, "fundingRate")
+    upcoming = _num_any(info, "upcomingFundingRate") or _num_any(mark, "lr")
     nxt = mark.get("T") if isinstance(mark, dict) else None
-    oi = _num_any(info, "oi", "openInterest", "open_interest", "OI") or _num_any(mark, "oi", "openInterest")
     return {
         "pair": p.upper(),
         "funding_rate": rate,
         "funding_rate_pct": round(rate * 100, 4) if rate is not None else None,
+        "upcoming_funding_rate_pct": round(upcoming * 100, 4) if upcoming is not None else None,
         "next_funding": _ist(nxt) if nxt else None,
         "open_interest": oi,
+        "open_interest_field": oi_from,
+        "open_interest_note": None if oi is not None else "Shark's public live stream did not include open interest in any message it sent.",
         "mark_price": _num_any(mark, "p", "markPrice"),
-        "raw": got,
-        "note": "Funding is paid every 8 hours: positive means longs pay shorts. Fields are read from the raw messages; check 'raw' if any is null.",
+        "events_seen": sorted(got.keys()),
+        "raw": {k: picked[k] for k in picked if k in ("markPriceUpdate", "marketInfo", "24hrTicker")},
+        "note": "Funding is paid every 8 hours: positive means longs pay shorts.",
     }
-
 
 # --------------------------------------------------------------------------- #
 # Entry point
