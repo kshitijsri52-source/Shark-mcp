@@ -410,6 +410,87 @@ def get_funding_and_open_interest(pair: str, seconds: int = 8) -> dict:
         "note": "Funding is paid every 8 hours: positive means longs pay shorts.",
     }
 
+@mcp.tool(annotations=READ_ONLY)
+def get_trade_stream(pair: str, seconds: int = 20) -> dict:
+    """Every trade for a futures pair (e.g. BTCUSDT) during a short live window, from
+    Shark Exchange's public live stream, plus order-book snapshots taken during the same
+    window. Unlike get_recent_trades (last 50 only), this catches all trades while it
+    listens. Listens for `seconds` (5-40). Each trade: time (IST), ts (ms), price, qty,
+    side (BUY = buyer was the aggressor, SELL = seller was), id. Book snapshots: ts and
+    the 20 best bids and asks as [price, qty]."""
+    import socketio  # python-socketio client; only loaded for this tool
+
+    p = _pair_path(pair)
+    seconds = max(5, min(int(seconds or 20), 40))
+    trades: dict[str, dict] = {}
+    books: list[dict] = []
+    seen: dict[str, Any] = {}
+    sio = socketio.Client(reconnection=False, logger=False, engineio_logger=False)
+
+    def add_trade(m: dict) -> None:
+        price = _num_any(m, "p", "price")
+        qty = _num_any(m, "q", "qty", "quantity")
+        if price is None or qty is None:
+            return
+        ts = m.get("T") or m.get("E") or m.get("t")
+        mk = m.get("m")
+        if isinstance(mk, bool):
+            side = "SELL" if mk else "BUY"
+        else:
+            sd = str(m.get("S", m.get("side", ""))).upper()
+            side = "BUY" if sd.startswith("B") else "SELL" if sd.startswith("S") else None
+        tid = str(m.get("a", m.get("id", f"{ts}-{price}-{qty}")))
+        trades[tid] = {"ts": int(ts) if ts else None, "time": _ist(ts) if ts else None,
+                       "price": price, "qty": qty, "side": side, "id": tid}
+
+    def add_book(m: dict) -> None:
+        b, a = m.get("b", m.get("bids")), m.get("a", m.get("asks"))
+        if not isinstance(b, list) or not isinstance(a, list):
+            return
+        conv = lambda rows: [[_num(r[0]), _num(r[1])] for r in rows[:20] if isinstance(r, (list, tuple)) and len(r) >= 2]
+        books.append({"ts": m.get("E") or m.get("T") or int(time.time() * 1000), "bids": conv(b), "asks": conv(a)})
+
+    @sio.on("*")
+    def _any(event, *args):  # noqa: ANN001
+        data = args[0] if len(args) == 1 else list(args)
+        seen.setdefault(event, data)
+        items = data if isinstance(data, list) else [data]
+        for m in items:
+            if not isinstance(m, dict):
+                continue
+            ev = str(m.get("e", event)).lower()
+            if "trade" in ev:
+                add_trade(m)
+            elif "depth" in ev or ("b" in m and "a" in m and isinstance(m.get("b"), list)):
+                add_book(m)
+
+    try:
+        sio.connect(SOCKET_URL, transports=["websocket"], wait_timeout=10)
+        sio.emit("subscribe", {"params": [f"{p}@aggTrade", f"{p}@depth_0.1", f"{p}@depth_20"]})
+        end = time.time() + seconds
+        while time.time() < end:
+            sio.sleep(0.25)
+    except Exception as e:  # noqa: BLE001
+        raise SharkError(f"Couldn't read Shark's live stream: {e}") from e
+    finally:
+        try:
+            sio.disconnect()
+        except Exception:  # noqa: BLE001
+            pass
+
+    rows = sorted(trades.values(), key=lambda r: (r["ts"] or 0))
+    step = max(1, len(books) // 12)
+    return {
+        "pair": p.upper(),
+        "seconds": seconds,
+        "trade_count": len(rows),
+        "trades": rows,
+        "book_snapshots": books[::step][-12:],
+        "events_seen": sorted(seen.keys()),
+        "sample": {k: (v[:2] if isinstance(v, list) else v) for k, v in list(seen.items())[:4]},
+        "note": "side BUY means the buyer crossed the spread (aggressive buy).",
+    }
+
 # --------------------------------------------------------------------------- #
 # Entry point
 # --------------------------------------------------------------------------- #
