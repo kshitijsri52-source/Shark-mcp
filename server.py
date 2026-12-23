@@ -10,6 +10,7 @@ Environment:
   CONNECTOR_SECRET   optional; if set, the URL becomes /mcp/<secret>
   PUBLIC_HOST        optional; your public hostname, e.g. shark-mcp.onrender.com
   SHARK_BASE_URL     optional; default https://api.sharkexchange.in
+  SHARK_SOCKET_URL   optional; default https://fawss.sharkexchange.in (public live stream)
 """
 
 from __future__ import annotations
@@ -310,6 +311,74 @@ def get_contracts(market: str | None = None, search: str | None = None) -> dict:
             "filters": c.get("filters"),
         })
     return {"market": market or "all", "count": len(out), "contracts": out}
+
+
+SOCKET_URL = os.environ.get("SHARK_SOCKET_URL", "https://fawss.sharkexchange.in").rstrip("/")
+
+
+def _num_any(d: dict, *keys: str) -> float | None:
+    for k in keys:
+        if isinstance(d, dict) and d.get(k) is not None:
+            v = _num(d.get(k))
+            if v is not None:
+                return v
+    return None
+
+
+@mcp.tool(annotations=READ_ONLY)
+def get_funding_and_open_interest(pair: str, seconds: int = 6) -> dict:
+    """Funding rate, next funding time and open interest for a futures pair (e.g. BTCUSDT),
+    read from Shark Exchange's public live stream (the markPrice and marketInfo topics).
+    Listens for up to `seconds` (2-15) and also returns the raw messages, so new fields
+    can be read even if their names differ."""
+    import socketio  # python-socketio client; only loaded for this tool
+
+    p = _pair_path(pair)
+    seconds = max(2, min(int(seconds or 6), 15))
+    got: dict[str, Any] = {}
+    sio = socketio.Client(reconnection=False, logger=False, engineio_logger=False)
+
+    @sio.on("markPriceUpdate")
+    def _mark(data):  # noqa: ANN001
+        got.setdefault("markPriceUpdate", data)
+
+    @sio.on("marketInfo")
+    def _info(data):  # noqa: ANN001
+        got.setdefault("marketInfo", data)
+
+    try:
+        sio.connect(SOCKET_URL, transports=["websocket"], wait_timeout=10)
+        sio.emit("subscribe", {"params": [f"{p}@markPrice", f"{p}@marketInfo"]})
+        end = time.time() + seconds
+        while time.time() < end and len(got) < 2:
+            sio.sleep(0.25)
+    except Exception as e:  # noqa: BLE001
+        raise SharkError(f"Couldn't read Shark's live stream: {e}") from e
+    finally:
+        try:
+            sio.disconnect()
+        except Exception:  # noqa: BLE001
+            pass
+
+    mark = got.get("markPriceUpdate") or {}
+    info = got.get("marketInfo") or {}
+    if isinstance(mark, list):
+        mark = next((m for m in mark if str(m.get("s", "")).lower() == p), mark[0] if mark else {})
+    if isinstance(info, list):
+        info = next((m for m in info if str(m.get("s", "")).lower() == p), info[0] if info else {})
+    rate = _num_any(mark, "r", "fundingRate", "funding_rate") or _num_any(info, "r", "fundingRate", "funding_rate")
+    nxt = mark.get("T") if isinstance(mark, dict) else None
+    oi = _num_any(info, "oi", "openInterest", "open_interest", "OI") or _num_any(mark, "oi", "openInterest")
+    return {
+        "pair": p.upper(),
+        "funding_rate": rate,
+        "funding_rate_pct": round(rate * 100, 4) if rate is not None else None,
+        "next_funding": _ist(nxt) if nxt else None,
+        "open_interest": oi,
+        "mark_price": _num_any(mark, "p", "markPrice"),
+        "raw": got,
+        "note": "Funding is paid every 8 hours: positive means longs pay shorts. Fields are read from the raw messages; check 'raw' if any is null.",
+    }
 
 
 # --------------------------------------------------------------------------- #
