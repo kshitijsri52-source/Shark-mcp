@@ -56,7 +56,7 @@ tap("Start alerts"); time.sleep(3); tap("Allow", scroll=False, exact=True); time
 check("not switched on at the server" in t or "Not working" in t or "No connection" in t, "a wrong server is reported in plain words")
 check("example.com/mcp" not in t and "secret" not in t, "the secret part of a pasted link is dropped")
 svc = sh("dumpsys", "activity", "services", "in.btcvoice"); check("isForeground=true" in svc, "the watcher runs in the background")
-al = sh("dumpsys", "alarm"); check("in.btcvoice" in al, "the next look is scheduled with an exact alarm"); say("\n".join(l.strip() for l in al.splitlines() if "in.btcvoice" in l)[:500])
+time.sleep(30); al = [l.strip() for l in sh("dumpsys", "alarm").splitlines() if "in.btcvoice" in l]; check(bool(al), "the next look is scheduled"); say("\n".join(al[:4])[:600])
 clock(time.time()); sh("input", "keyevent", "3"); time.sleep(66); start(); shot("locked-again"); check(not has("Test the voice"), "it locks again after a minute away"); pin()
 c = crashes(); check(not c, "no crash so far"); [say(x[:1500]) for x in c]
 subprocess.run(["adb", "reboot"]); time.sleep(20); boot(); unlock_phone(); time.sleep(50)
@@ -80,5 +80,14 @@ check("Get ready, long. BTC price 48650" in notes(), "a signed Get ready arrives
 tap("Stop alerts"); time.sleep(4); push("ENTER", "short", "Enter short now. BTC price 48702. Stop loss 48990. Size 0.005 bitcoin, leverage 50. Liquidation about 48029. Set the stop loss first, and check liquidation on Shark.")
 tap("Start alerts"); time.sleep(6); check("Enter short now. BTC price 48702" in notes(), "the Enter alert arrives with entry, stop and size"); sh("cmd", "statusbar", "expand-notifications"); time.sleep(3); shot("alert-enter")
 check(tap("OK, stop the voice", scroll=False) or tap("OK, STOP THE VOICE", scroll=False), "the OK button is on the alert"); time.sleep(2); check("Enter short now" not in notes().split("Notification List")[-1].split("Snoozed")[0], "OK clears the alert"); sh("cmd", "statusbar", "collapse")
+# the case that matters: locked, screen off, deep sleep, and the next alert comes minutes later
+sh("dumpsys", "deviceidle", "whitelist", "+in.btcvoice");
+p = time.time() % 900
+if p < 110 or p > 560: time.sleep((900 - p + 125) if p > 560 else 125 - p)
+time.sleep(45); sh("svc", "power", "stayon", "false"); sh("dumpsys", "battery", "unplug"); sh("input", "keyevent", "223"); time.sleep(5); say("sleep:", sh("dumpsys", "deviceidle", "force-idle").strip())
+left = 900 - time.time() % 900; say("asleep for", round(left - 200), "seconds"); time.sleep(max(0, left - 225)); say("still:", sh("dumpsys", "deviceidle", "get", "deep").strip())
+push("READY", "short", "Get ready, short. BTC price 47999. The entry may come in 3 minutes. Do not enter yet."); time.sleep(12)
+check("Get ready, short. BTC price 47999" in notes(), "an alert gets through while the phone is locked and in deep sleep"); check(spoke(), "and it is spoken"); say("\n".join(l.strip() for l in sh("dumpsys", "alarm").splitlines() if "in.btcvoice" in l)[:400])
+sh("dumpsys", "deviceidle", "unforce"); sh("dumpsys", "battery", "reset"); sh("input", "keyevent", "224"); time.sleep(3); shot("lock-screen-alert")
 srv.terminate(); c = crashes(); check(not c, "no crash with real alerts"); [say(x[:1500]) for x in c]
 say("RESULT:", "all passed" if not bad else f"{len(bad)} failed"); sys.exit(1 if bad else 0)
