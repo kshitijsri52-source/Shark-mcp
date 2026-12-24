@@ -1,0 +1,25 @@
+name: Build BTC Voice
+on:
+  push:
+    branches: [android-app]
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: "17"}
+      - name: Build
+        env: {VERSION_CODE: "${{ github.run_number }}"}
+        run: set -o pipefail; ./build.sh 2>&1 | tee build.log
+      - name: Publish the install file
+        env: {GH_TOKEN: "${{ github.token }}", N: "${{ github.run_number }}"}
+        run: gh release create "btc-voice-$N" out/BTC-Voice.apk out/BTC-Voice.apk.sha256 --target "$GITHUB_SHA" --prerelease --title "BTC Voice 1.$N" --notes "Personal alert app. Install BTC-Voice.apk on Android 10 or newer."
+      - name: Keep the build log
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan build-log; git rm -rfq --cached .; { echo "run ${{ github.run_number }} commit $GITHUB_SHA result ${{ job.status }}"; cat build.log; } > log.txt
+          git add -f log.txt; git commit -qm "Build log"; git push -qf origin build-log
