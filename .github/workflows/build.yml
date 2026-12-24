@@ -7,6 +7,7 @@ permissions:
 jobs:
   apk:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -14,12 +15,23 @@ jobs:
       - name: Build
         env: {VERSION_CODE: "${{ github.run_number }}"}
         run: set -o pipefail; ./build.sh 2>&1 | tee build.log
+      - name: Try it on a virtual phone
+        run: |
+          set -o pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+          export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          I="system-images;android-34;google_apis;x86_64"; (yes || true) | sdkmanager --install emulator platform-tools "$I" >/dev/null 2>&1
+          echo no | avdmanager create avd -n t -k "$I" -d pixel_5 --force >/dev/null
+          nohup emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 >/tmp/emulator.log 2>&1 &
+          timeout 1500 python3 test/phone.py 2>&1 | tee -a build.log
       - name: Publish the install file
         env: {GH_TOKEN: "${{ github.token }}", N: "${{ github.run_number }}"}
         run: gh release create "btc-voice-$N" out/BTC-Voice.apk out/BTC-Voice.apk.sha256 --target "$GITHUB_SHA" --prerelease --title "BTC Voice 1.$N" --notes "Personal alert app. Install BTC-Voice.apk on Android 10 or newer."
       - name: Keep the build log
         if: always()
         run: |
-          git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout --orphan build-log; git rm -rfq --cached .; { echo "run ${{ github.run_number }} commit $GITHUB_SHA result ${{ job.status }}"; cat build.log; } > log.txt
-          git add -f log.txt; git commit -qm "Build log"; git push -qf origin build-log
+          mkdir -p /tmp/keep; cp build.log /tmp/keep/log.txt || true; cp out/phone/*.png out/phone/report.txt /tmp/keep/ 2>/dev/null || true; tail -30 /tmp/emulator.log > /tmp/keep/emulator.txt 2>/dev/null || true
+          sed -i "1i run ${{ github.run_number }} commit $GITHUB_SHA result ${{ job.status }}" /tmp/keep/log.txt
+          cd /tmp/keep; git init -q -b build-log; git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A; git commit -qm "Build log"; git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" build-log
