@@ -20,7 +20,7 @@ echo "== resources"
 
 echo "== code"
 find src out/gen -name '*.java' > out/files.txt
-javac -nowarn -source 8 -target 8 -bootclasspath "$PLATFORM" -classpath "$PLATFORM" -d out/obj @out/files.txt
+javac -nowarn --release 8 -classpath "$PLATFORM" -d out/obj @out/files.txt
 find out/obj -name '*.class' > out/classes.txt
 "$BT/d8" --release --lib "$PLATFORM" --min-api 29 --output out/dex @out/classes.txt
 
