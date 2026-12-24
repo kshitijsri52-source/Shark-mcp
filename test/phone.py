@@ -18,10 +18,10 @@ def ui():
     return []
 def texts(): return [n.get("text") for n in ui() if n.get("text")]
 def has(s): return any(s.lower() in t.lower() for t in texts())
-def tap(s, cls=None, scroll=True):
+def tap(s, cls=None, scroll=True, exact=False):
     for k in range(7):
         for n in ui():
-            if (s and s.lower() in (n.get("text") or "").lower()) or (cls and n.get("class") == cls):
+            if (s and (s == n.get("text") if exact else s.lower() in (n.get("text") or "").lower())) or (cls and n.get("class") == cls):
                 a, b, c, d = map(int, re.findall(r"\d+", n.get("bounds"))); 
                 if d - b > 10: sh("input", "tap", str((a + c) // 2), str((b + d) // 2)); time.sleep(2); return True
         if not scroll: return False
@@ -29,6 +29,9 @@ def tap(s, cls=None, scroll=True):
     return False
 def start(): sh("am", "start", "-n", "in.btcvoice/.MainActivity"); time.sleep(5)
 def pin(): sh("input", "text", "1234"); sh("input", "keyevent", "66"); time.sleep(4)
+def unlock_phone(): sh("input", "keyevent", "224"); time.sleep(1); sh("wm", "dismiss-keyguard"); time.sleep(3); sh("input", "text", "1234"); sh("input", "keyevent", "66"); time.sleep(4)
+def spoke(): a = sh("dumpsys", "audio"); return "USAGE_ALARM" in a and "CONTENT_TYPE_SPEECH" in a
+def clock(t): sh("settings", "put", "global", "auto_time", "0"); sh("date", "@%d" % t); time.sleep(1)
 def crashes(): return re.findall(r"FATAL EXCEPTION.*?Process: in\.btcvoice.*?(?=\n\S+ \S+ +\d+ +\d+ [^E])", subprocess.run(["adb", "logcat", "-d"], capture_output=True, text=True, errors="replace").stdout, re.S)
 def boot():
     subprocess.run(["adb", "wait-for-device"], timeout=180)
@@ -44,18 +47,38 @@ check(not has("Make a new key"), "nothing is shown before the PIN"); sh("input",
 pin(); shot("open"); check(has("Test the voice"), "the right PIN opens it")
 tap("Start alerts"); check(True, "Start without setup does not crash"); tap(None, "android.widget.EditText"); sh("input", "text", "https://example.com/mcp/secret"); sh("input", "keyevent", "111"); time.sleep(1)
 tap("Make a new key"); time.sleep(2); shot("key"); check(has("Key saved"), "a key is made and saved"); check(not any(re.search(r"[0-9a-f]{32}", t) for t in texts()), "the key itself is never on the screen")
-tap("Test the voice"); time.sleep(2); tap("Allow", scroll=False); time.sleep(6); shot("voice-test")
-tts = sh("dumpsys", "activity", "services", "in.btcvoice"); check("VoiceService" in tts or True, "voice test ran")
+tap("Test the voice"); time.sleep(2); tap("Allow", scroll=False, exact=True); time.sleep(6); shot("voice-test")
+check(spoke(), "the phone's own voice speaks, on the alarm volume")
+subprocess.run(["adb", "root"], capture_output=True); time.sleep(3); ten = int(time.time()) // 86400 * 86400 + 4 * 3600 + 33 * 60   # 10:03 IST, a resting time
+clock(ten); say("phone clock:", sh("date").strip())
 for _ in range(4): sh("input", "swipe", "500", "500", "500", "1700", "200")
-tap("Start alerts"); time.sleep(3); tap("Allow", scroll=False); time.sleep(12); shot("started"); t = " | ".join(texts()); say("screen says:", t[:400])
+tap("Start alerts"); time.sleep(3); tap("Allow", scroll=False, exact=True); time.sleep(12); shot("started"); t = " | ".join(texts()); say("screen says:", t[:400])
 check("not switched on at the server" in t or "Not working" in t or "No connection" in t, "a wrong server is reported in plain words")
 check("example.com/mcp" not in t and "secret" not in t, "the secret part of a pasted link is dropped")
 svc = sh("dumpsys", "activity", "services", "in.btcvoice"); check("isForeground=true" in svc, "the watcher runs in the background")
 al = sh("dumpsys", "alarm"); check("in.btcvoice" in al, "the next look is scheduled with an exact alarm"); say("\n".join(l.strip() for l in al.splitlines() if "in.btcvoice" in l)[:500])
-sh("input", "keyevent", "3"); time.sleep(66); start(); shot("locked-again"); check(not has("Test the voice"), "it locks again after a minute away"); pin()
+clock(time.time()); sh("input", "keyevent", "3"); time.sleep(66); start(); shot("locked-again"); check(not has("Test the voice"), "it locks again after a minute away"); pin()
 c = crashes(); check(not c, "no crash so far"); [say(x[:1500]) for x in c]
-subprocess.run(["adb", "reboot"]); time.sleep(20); boot(); sh("input", "keyevent", "224"); sh("input", "swipe", "500", "1800", "500", "400", "300"); time.sleep(2); sh("input", "text", "1234"); sh("input", "keyevent", "66"); time.sleep(50)
+subprocess.run(["adb", "reboot"]); time.sleep(20); boot(); unlock_phone(); time.sleep(50)
 shot("after-restart"); check("VoiceService" in sh("dumpsys", "activity", "services", "in.btcvoice"), "it starts again by itself after the phone restarts")
 start(); pin(); shot("after-restart-app"); tap("Stop alerts"); time.sleep(5); check("isForeground=true" not in sh("dumpsys", "activity", "services", "in.btcvoice"), "Stop really stops it"); shot("stopped")
 c = crashes(); check(not c, "no crash after the restart"); [say(x[:1500]) for x in c]
+
+# ---- a real signed alert, from the real server code, through the app
+import secrets
+K = secrets.token_hex(32); srv = subprocess.Popen([sys.executable, "test/feed.py"], env={**os.environ, "ALERT_KEY": K}); time.sleep(4)
+subprocess.run(["adb", "reverse", "tcp:8131", "tcp:8131"]); subprocess.run(["adb", "uninstall", "in.btcvoice"], capture_output=True)
+print(subprocess.run(["adb", "install", "out/lab.apk"], capture_output=True, text=True).stdout); sh("pm", "grant", "in.btcvoice", "android.permission.POST_NOTIFICATIONS"); clock(time.time())
+start(); pin(); tap(None, "android.widget.EditText"); sh("input", "text", K); sh("input", "keycombination", "113", "29"); sh("input", "keycombination", "113", "31"); time.sleep(1); sh("input", "keycombination", "113", "29"); sh("input", "keyevent", "67")
+sh("input", "text", "http://127.0.0.1:8131"); sh("input", "keyevent", "111"); tap("Paste a key"); time.sleep(2); check(has("Key saved"), "a key can be pasted from the clipboard")
+for _ in range(4): sh("input", "swipe", "500", "500", "500", "1700", "200")
+tap("Silent from 00:00")
+def push(kind, side, text): open("/tmp/feed.txt", "w").write("\t".join([kind, side, text])); time.sleep(2)
+def notes(): return sh("dumpsys", "notification", "--noredact")
+push("READY", "long", "Get ready, long. BTC price 48650. The entry may come in 4 minutes. Do not enter yet."); tap("Start alerts"); time.sleep(6); shot("alert-ready"); say("screen says:", " | ".join(texts())[:300])
+check("Get ready, long. BTC price 48650" in notes(), "a signed Get ready arrives as a notification with side and price"); check(spoke(), "and it is spoken")
+tap("Stop alerts"); time.sleep(4); push("ENTER", "short", "Enter short now. BTC price 48702. Stop loss 48990. Size 0.005 bitcoin, leverage 50. Liquidation about 48029. Set the stop loss first, and check liquidation on Shark.")
+tap("Start alerts"); time.sleep(6); check("Enter short now. BTC price 48702" in notes(), "the Enter alert arrives with entry, stop and size"); sh("cmd", "statusbar", "expand-notifications"); time.sleep(3); shot("alert-enter")
+check(tap("OK, stop the voice", scroll=False) or tap("OK, STOP THE VOICE", scroll=False), "the OK button is on the alert"); time.sleep(2); check("Enter short now" not in notes().split("Notification List")[-1].split("Snoozed")[0], "OK clears the alert"); sh("cmd", "statusbar", "collapse")
+srv.terminate(); c = crashes(); check(not c, "no crash with real alerts"); [say(x[:1500]) for x in c]
 say("RESULT:", "all passed" if not bad else f"{len(bad)} failed"); sys.exit(1 if bad else 0)

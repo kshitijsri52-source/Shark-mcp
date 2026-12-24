@@ -26,7 +26,9 @@ jobs:
           echo no | avdmanager create avd -n t -k "$I" -d pixel_5 --force
           emulator -list-avds | grep -qx t
           nohup emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 >/tmp/emulator.log 2>&1 &
-          timeout 1500 python3 test/phone.py 2>&1 | tee -a build.log
+          ./build.sh lab 2>&1 | tail -2; mkdir -p /tmp/server; git fetch -q --depth 1 origin main; for f in alerts.py funnel_live.py; do git show FETCH_HEAD:$f > /tmp/server/$f; done
+          python3 -m venv /tmp/v && /tmp/v/bin/pip -q install starlette uvicorn
+          timeout 1500 /tmp/v/bin/python test/phone.py 2>&1 | tee -a build.log
       - name: Publish the install file
         env: {GH_TOKEN: "${{ github.token }}", N: "${{ github.run_number }}"}
         run: gh release create "btc-voice-$N" out/BTC-Voice.apk out/BTC-Voice.apk.sha256 --target "$GITHUB_SHA" --prerelease --title "BTC Voice 1.$N" --notes "Personal alert app. Install BTC-Voice.apk on Android 10 or newer."
