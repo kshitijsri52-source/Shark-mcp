@@ -31,7 +31,7 @@ def start(): sh("am", "start", "-n", "in.btcvoice/.MainActivity"); time.sleep(5)
 def pin(): sh("input", "text", "1234"); sh("input", "keyevent", "66"); time.sleep(4)
 def crashes(): return re.findall(r"FATAL EXCEPTION.*?Process: in\.btcvoice.*?(?=\n\S+ \S+ +\d+ +\d+ [^E])", subprocess.run(["adb", "logcat", "-d"], capture_output=True, text=True, errors="replace").stdout, re.S)
 def boot():
-    subprocess.run(["adb", "wait-for-device"], timeout=600)
+    subprocess.run(["adb", "wait-for-device"], timeout=180)
     for _ in range(150):
         if sh("getprop", "sys.boot_completed").strip() == "1": break
         time.sleep(3)
