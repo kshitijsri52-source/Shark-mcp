@@ -1,0 +1,40 @@
+PASS  without a phone PIN the app stays closed
+Pin set to '1234'
+PASS  nothing is shown before the PIN
+PASS  a wrong PIN does not open it
+PASS  the right PIN opens it
+PASS  Start without setup does not crash
+PASS  a key is made and saved
+PASS  the key itself is never on the screen
+PASS  the phone's own voice speaks, on the alarm volume
+phone clock: Thu Dec 24 04:33:01 UTC 2026
+screen says: BTC Voice | Not working since 10:03. Alerts are not switched on at the server yet. Add ALERT_KEY in Railway. | No alert yet | Stop alerts | Test the voice | It speaks on the alarm volume. Use the volume keys here to set how loud. | Silent from 00:00 to 08:00 IST | Set up once | 1. Server address (from Railway) | example.com | 2. Alert key. Make it here, copy it, and paste it in Railway → Variables
+PASS  a wrong server is reported in plain words
+PASS  the secret part of a pasted link is dropped
+PASS  the watcher runs in the background
+PASS  the next look is scheduled
+RTC_WAKEUP #8: Alarm{444c0c7 type 0 origWhen 1798087240000 whenElapsed 584317 in.btcvoice}
+operation=PendingIntent{4ece6f4: PendingIntentRecord{bf4de1d in.btcvoice startForegroundService}}
+PASS  it locks again after a minute away
+PASS  no crash so far
+PASS  it starts again by itself after the phone restarts
+PASS  Stop really stops it
+PASS  no crash after the restart
+PASS  a key can be pasted from the clipboard
+screen says: BTC Voice | Watching. Next look at 02:40 | Last alert: 02:35  Get ready, long. BTC price 48650. The entry may come in 4 minutes. Do not enter yet. | Stop alerts | Test the voice | It speaks on the alarm volume. Use the volume keys here to set how loud. | Silent from 00:00 to 08:00 IST | Set up once 
+PASS  a signed Get ready arrives as a notification with side and price
+PASS  and it is spoken
+PASS  the Enter alert arrives with entry, stop and size
+PASS  the OK button is on the alert
+PASS  OK clears the alert
+sleep: Now forced in to deep idle mode
+asleep for 266 seconds
+still: IDLE
+PASS  an alert gets through while the phone is locked and in deep sleep
+PASS  and it is spoken
+in.btcvoice
+in.btcvoice, u0: -48s851ms,
++7ms running, 1 wakeups, 1 alarms: u0a193:in.btcvoice
+u0a193:in.btcvoice +7ms running, 1 wakeups:
+PASS  no crash with real alerts
+RESULT: all passed

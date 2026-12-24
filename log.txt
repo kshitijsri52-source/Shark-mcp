@@ -1,0 +1,94 @@
+run 7 commit 8af1ade53ac3be499c8fbf68a564cc763a56a9ae result success
+build-tools: /usr/local/lib/android/sdk/build-tools/37.0.0
+platform: /usr/local/lib/android/sdk/platforms/android-36/android.jar
+== logic checks
+logic checks passed: 109304
+== resources
+== code
+== package and sign
+== check
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): false
+Verified using v3 scheme (APK Signature Scheme v3): true
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v3.2 scheme (APK Signature Scheme v3.2): false
+package: name='in.btcvoice' versionCode='7' versionName='1.7' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'
+minSdkVersion:'29'
+targetSdkVersion:'34'
+uses-permission: name='android.permission.INTERNET'
+uses-permission: name='android.permission.POST_NOTIFICATIONS'
+uses-permission: name='android.permission.FOREGROUND_SERVICE'
+uses-permission: name='android.permission.FOREGROUND_SERVICE_SPECIAL_USE'
+uses-permission: name='android.permission.WAKE_LOCK'
+uses-permission: name='android.permission.VIBRATE'
+uses-permission: name='android.permission.RECEIVE_BOOT_COMPLETED'
+uses-permission: name='android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS'
+uses-permission: name='android.permission.SCHEDULE_EXACT_ALARM' maxSdkVersion='32'
+uses-permission: name='android.permission.USE_EXACT_ALARM'
+launchable-activity: name='in.btcvoice.MainActivity'  label='' icon=''
+cbc2b802dfc9b5ae9fb5f8f35994017cf900b396ba63e40d9aa5dab93c2c6f09  BTC-Voice.apk
+* daemon not running; starting now at tcp:5037
+* daemon started successfully
+Serving...
+Performing Incremental Install
+Success
+Install command complete in 609 ms
+
+PASS  without a phone PIN the app stays closed
+Pin set to '1234'
+PASS  nothing is shown before the PIN
+PASS  a wrong PIN does not open it
+PASS  the right PIN opens it
+PASS  Start without setup does not crash
+PASS  a key is made and saved
+PASS  the key itself is never on the screen
+PASS  the phone's own voice speaks, on the alarm volume
+phone clock: Thu Dec 24 04:33:01 UTC 2026
+screen says: BTC Voice | Not working since 10:03. Alerts are not switched on at the server yet. Add ALERT_KEY in Railway. | No alert yet | Stop alerts | Test the voice | It speaks on the alarm volume. Use the volume keys here to set how loud. | Silent from 00:00 to 08:00 IST | Set up once | 1. Server address (from Railway) | example.com | 2. Alert key. Make it here, copy it, and paste it in Railway → Variables
+PASS  a wrong server is reported in plain words
+PASS  the secret part of a pasted link is dropped
+PASS  the watcher runs in the background
+PASS  the next look is scheduled
+RTC_WAKEUP #8: Alarm{444c0c7 type 0 origWhen 1798087240000 whenElapsed 584317 in.btcvoice}
+operation=PendingIntent{4ece6f4: PendingIntentRecord{bf4de1d in.btcvoice startForegroundService}}
+PASS  it locks again after a minute away
+PASS  no crash so far
+PASS  it starts again by itself after the phone restarts
+PASS  Stop really stops it
+PASS  no crash after the restart
+INFO:     Started server process [3969]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8131 (Press CTRL+C to quit)
+8131
+Performing Streamed Install
+Success
+
+PASS  a key can be pasted from the clipboard
+INFO:     127.0.0.1:54199 - "GET /voice HTTP/1.1" 200 OK
+screen says: BTC Voice | Watching. Next look at 02:40 | Last alert: 02:35  Get ready, long. BTC price 48650. The entry may come in 4 minutes. Do not enter yet. | Stop alerts | Test the voice | It speaks on the alarm volume. Use the volume keys here to set how loud. | Silent from 00:00 to 08:00 IST | Set up once 
+PASS  a signed Get ready arrives as a notification with side and price
+PASS  and it is spoken
+INFO:     127.0.0.1:59523 - "GET /voice HTTP/1.1" 200 OK
+PASS  the Enter alert arrives with entry, stop and size
+PASS  the OK button is on the alert
+PASS  OK clears the alert
+sleep: Now forced in to deep idle mode
+asleep for 266 seconds
+still: IDLE
+INFO:     127.0.0.1:32813 - "GET /voice HTTP/1.1" 200 OK
+PASS  an alert gets through while the phone is locked and in deep sleep
+PASS  and it is spoken
+in.btcvoice
+in.btcvoice, u0: -48s851ms,
++7ms running, 1 wakeups, 1 alarms: u0a193:in.btcvoice
+u0a193:in.btcvoice +7ms running, 1 wakeups:
+INFO:     Shutting down
+PASS  no crash with real alerts
+RESULT: all passed
+INFO:     Waiting for connections to close. (CTRL+C to force quit)
+INFO:     127.0.0.1:32813 - "GET /voice HTTP/1.1" 200 OK
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [3969]
