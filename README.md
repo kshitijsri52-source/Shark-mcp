@@ -67,3 +67,13 @@ python server.py          # http://localhost:8000/mcp
   funding interval), so those aren't included.
 - Built from Shark's API docs at docs.sharkexchange.in. If Shark changes a response
   format, the field mapping is in `server.py`.
+
+## Phone voice alerts (optional)
+
+`alerts.py` watches BTCUSDT 15-minute candles in the background and writes short messages into a private feed at `/voice`:
+"Get ready, long. BTC price ..." up to 4 minutes before the candle closes, then "Enter" or "Cancelled".
+The BTC Voice Android app (branch `android-app`) reads the feed and says them aloud.
+
+It is off until `ALERT_KEY` (made by the app, 32+ characters) is set in Railway → Variables. Requests and answers are signed with
+that key, and the key itself is never sent. Never commit it. Optional: `ALERT_RISK` (2.21) and `ALERT_MARGIN` (5), in USDT.
+It reads public prices only and places no orders.

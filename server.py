@@ -511,6 +511,11 @@ if __name__ == "__main__":
     secret = os.environ.get("CONNECTOR_SECRET", "").strip("/")
     path = f"/mcp/{secret}" if secret else "/mcp"
     port = int(os.environ.get("PORT", "8000"))
+    try:                       # voice alerts are optional: a fault there must never stop the connector
+        import alerts
+        alerts.start(mcp, get_candles)
+    except Exception as e:  # noqa: BLE001
+        print(f"[voice] could not start: {type(e).__name__}")
     print(f"Shark Exchange connector listening on 0.0.0.0:{port}{path}")
     mcp.run(
         "streamable-http",
