@@ -93,7 +93,7 @@ public final class VoiceService extends Service {
         if (m == null || (vault.quiet() && Core.quietNow(System.currentTimeMillis()))) return;
         last = clock(m.at * 1000) + "  " + m.text;
         String title = m.kind.equals("ENTER") ? "ENTER " + m.side.toUpperCase(Locale.ROOT) : m.kind.equals("READY") ? "Get ready: " + m.side : "Cancelled";
-        Notification.Builder b = new Notification.Builder(this, "alerts").setSmallIcon(R.drawable.note).setContentTitle("BTC " + title).setContentText(m.text)
+        Notification.Builder b = new Notification.Builder(this, "alerts").setGroup("alert").setSmallIcon(R.drawable.note).setContentTitle("BTC " + title).setContentText(m.text)
                 .setStyle(new Notification.BigTextStyle().bigText(m.text)).setContentIntent(open()).setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setColor(m.side.equals("short") ? 0xFFDC2626 : m.side.equals("long") ? 0xFF16A34A : 0xFF64748B).setTimeoutAfter(900_000)
                 .addAction(new Notification.Action.Builder(null, "OK, stop the voice", tap(OK, 3)).build());
@@ -161,7 +161,7 @@ public final class VoiceService extends Service {
     private PendingIntent open() { return PendingIntent.getActivity(this, 9, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT); }
 
     private Notification runNote() {
-        return new Notification.Builder(this, "run").setSmallIcon(R.drawable.note).setContentTitle("BTC Voice").setContentText(status).setContentIntent(open()).setOngoing(true).setShowWhen(false).build();
+        return new Notification.Builder(this, "run").setGroup("run").setSmallIcon(R.drawable.note).setContentTitle("BTC Voice").setContentText(status).setContentIntent(open()).setOngoing(true).setShowWhen(false).build();
     }
 
     private void tellStatus(String s) { status = s; if (!s.equals(shown) && !stop) { shown = s; try { notes.notify(1, runNote()); } catch (RuntimeException ignored) { } } }
